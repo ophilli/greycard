@@ -1,0 +1,206 @@
+# A measurement for jessolmstead/greycard#359, on the fork only: the
+# check job of ci.yml with sccache, run on pushes to this branch so its
+# cache is the fork's own. Not for merging.
+name: sccache trial
+
+on:
+  push:
+    branches: [sccache-measure]
+
+permissions:
+  contents: read
+
+# One run a branch or pull request: a newer push to a pull request or
+# to a branch stops the run of the older one, an hour of three runners
+# nobody will read. The weekly audit and a release's call (a tag's
+# push) are never stopped, only kept apart.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/')) }}
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  # No debug info in CI: a test names its own file and line when it
+  # fails, and the debug sections for wgpu, ort, Slint and rawler are
+  # most of a build that filled the Linux runner's disk on 2026-09-21.
+  CARGO_PROFILE_DEV_DEBUG: 0
+  # The workspace's own crates at opt-level 1 here, where Cargo.toml
+  # leaves them at 0 for a quick build at a desk: a leg is an hour of
+  # tests running to four minutes of them building, and with the
+  # dependencies already at 2 the loops left are ours (issue 359).
+  # Debug assertions and overflow checks belong to the dev profile and
+  # not to the level, so they stay on. Set for the whole workflow, so
+  # clippy, the ONNX Runtime step and the tests share one build of
+  # every build script.
+  CARGO_PROFILE_DEV_OPT_LEVEL: 1
+
+jobs:
+  check:
+    if: github.event_name != 'schedule'
+    name: fmt, clippy, test (${{ matrix.os }})
+    # A run takes 70 to 100 minutes; a hung test would otherwise hold
+    # the runner for GitHub's six hours.
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        # The Linux tests run on the release's Ubuntu, not the label:
+        # ubuntu-latest moved to 26.04 on 2026-11-07 and its Mesa 26.0.8
+        # lavapipe died with SIGSEGV in greycard-gpu's lens tests.
+        os: [ubuntu-24.04, macos-15, windows-2025]
+    runs-on: ${{ matrix.os }}
+    # Git Bash is on every Windows runner under this name and gives the
+    # three OSes the one shell, the same call release.yml makes; the
+    # Linux and Mac runners already default to bash so this changes
+    # nothing for them.
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: The runner's machine
+        # A hosted runner of one label is not always the same machine:
+        # Linux's test step has run at about 57 minutes or about 85,
+        # little between, with clippy slower in the same runs. The image
+        # names itself in the log but not its processor, so say it
+        # here, as a notice the run's annotations keep, to tell a slow
+        # change from a slow runner when comparing timings (#359).
+        run: |
+          case "$RUNNER_OS" in
+            Linux) cpu=$(lscpu | sed -n 's/^Model name: *//p' | head -1) ;;
+            macOS) cpu=$(sysctl -n machdep.cpu.brand_string) ;;
+            Windows) cpu=$(powershell -NoProfile -Command \
+              "(Get-CimInstance Win32_Processor | Select-Object -First 1).Name" | tr -d '\r') ;;
+          esac
+          echo "::notice title=Runner machine::$cpu, $(nproc 2>/dev/null || sysctl -n hw.ncpu) threads"
+
+      - name: Room to build
+        # The hosted image ships .NET, Android and Haskell toolchains
+        # this build never uses, some fourteen gigabytes of the disk
+        # the test build ran out of.
+        if: runner.os == 'Linux'
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+            /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          df -h / | tail -1
+
+      - name: Native libraries
+        # lcms2 for the profiles, fontconfig and wayland for Slint's
+        # backend, xkbcommon for its keyboard, and Mesa's Vulkan
+        # drivers for lavapipe, the software GPU the GPU tests run on:
+        # a hosted runner has no other adapter, and without one every
+        # GPU-against-CPU test returned at its first line and passed
+        # green without running. A Mac needs nothing beyond Xcode's
+        # tools, and neither does Windows, where lcms2 builds from its
+        # own source with no pkg-config to find one.
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            liblcms2-dev libfontconfig1-dev libwayland-dev libxkbcommon-dev \
+            pkg-config mesa-vulkan-drivers
+
+      - name: MSVC toolsets on this runner
+        # Printed before the build, not after it fails: an older
+        # toolset than the header names fails at link with a dozen
+        # __std_* symbols and not a word about the toolset itself.
+        if: runner.os == 'Windows'
+        run: |
+          ls -d "/c/Program Files"*"/Microsoft Visual Studio"/*/*/VC/Tools/MSVC/*/ \
+            2>/dev/null || echo "no VC/Tools/MSVC directory found"
+
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        with:
+          toolchain: stable
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: cargo fmt
+        run: cargo fmt --check
+
+      - name: cargo clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
+
+      - name: ONNX Runtime library
+        # The runtime greycard-ai loads at first use, made from pyke's
+        # static build into target/debug beside Dawn, so the tests that
+        # open a model (a missing file on each provider, the record's
+        # build fingerprint) run here as they did when it was linked in.
+        run: scripts/ort-dylib.sh debug
+
+      # A prebuilt binary at a pinned version, a few seconds; built
+      # from source it is minutes of every run.
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
+        with:
+          tool: cargo-nextest@0.9.152
+
+      - name: sccache
+        # Trial for #359: the workspace's own crates cached by the hash
+        # of what goes into each compile, in the Actions cache, where
+        # rust-cache keeps only the dependencies. Only the build and
+        # test steps go through it, so clippy is untouched.
+        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+        with:
+          version: v0.21.0
+
+      - name: Build the tests
+        # The test binaries built apart from their run, so the step
+        # times say how much of a leg is compiling and how much testing,
+        # and with --timings, which crates the compile goes to: at
+        # opt-level 1 the workspace's own crates build on every run,
+        # since rust-cache keeps only the dependencies (issue 359). The
+        # same command and environment as the run, so nothing builds
+        # twice.
+        env:
+          GREYCARD_REQUIRE_ORT: '1'
+          GREYCARD_REQUIRE_GPU: ${{ runner.os == 'Linux' && '1' || '' }}
+          WGPU_BACKEND: ${{ runner.os == 'Linux' && 'vulkan' || '' }}
+          SCCACHE_GHA_ENABLED: 'true'
+          RUSTC_WRAPPER: sccache
+        run: cargo nextest run --locked --profile ci --no-run --timings
+
+      - name: sccache's hits
+        if: success() || failure()
+        run: sccache --show-stats
+
+      - name: The build's timings
+        if: success() || failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: cargo-timings-${{ matrix.os }}
+          path: target/cargo-timings/cargo-timing.html
+          if-no-files-found: ignore
+          retention-days: 30
+
+      - name: cargo nextest
+        # On Linux a GPU test that finds no adapter fails instead of
+        # returning, so a broken lavapipe cannot pass the GPU tests by
+        # skipping them. The Mac and Windows runners are not held to
+        # it: Metal under virtualization and WARP are not promised.
+        # Vulkan alone, because wgpu ranks a GL adapter above a CPU
+        # Vulkan one, and a GL device made off any display is lost at
+        # creation (seen on NVIDIA's GL beside lavapipe); the instances
+        # read WGPU_BACKEND, as wgpu's own convention has it.
+        # ONNX Runtime is required everywhere: the step above made it,
+        # so a test that cannot find it fails rather than skipping, and
+        # a library that lands where the tests do not look turns the
+        # run red instead of leaving the runtime paths unchecked.
+        # Under nextest, a process a test over all the binaries at once
+        # (.config/nextest.toml), where cargo test ran the
+        # binaries in turn.
+        env:
+          GREYCARD_REQUIRE_ORT: '1'
+          GREYCARD_REQUIRE_GPU: ${{ runner.os == 'Linux' && '1' || '' }}
+          WGPU_BACKEND: ${{ runner.os == 'Linux' && 'vulkan' || '' }}
+          SCCACHE_GHA_ENABLED: 'true'
+          RUSTC_WRAPPER: sccache
+        run: cargo nextest run --locked --profile ci
+
+      - name: cargo test --doc
+        # nextest runs no doctests. The workspace has none today, and
+        # this is seconds on the build above; one added later runs here.
+        run: cargo test --locked --doc
