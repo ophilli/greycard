@@ -180,6 +180,19 @@ jobs:
         with:
           tool: cargo-nextest@0.9.152
 
+      - name: sccache
+        # The workspace's own crates cached by a hash of what goes into
+        # each compile, in the Actions cache: rust-cache keeps only the
+        # dependencies, and without this every run compiles every crate
+        # of ours, greycard-slint's 8 to 19 minutes among them (#359).
+        # Libraries only; anything linked (test binaries, a library's
+        # test build) can't be cached. Written from master only, like
+        # rust-cache: a pull request reads master's entries. Only the
+        # build and test steps go through it, so clippy is untouched.
+        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+        with:
+          version: v0.21.0
+
       - name: Build the tests
         # The test binaries built apart from their run, so the step
         # times say how much of a leg is compiling and how much testing,
@@ -192,7 +205,15 @@ jobs:
           GREYCARD_REQUIRE_ORT: '1'
           GREYCARD_REQUIRE_GPU: ${{ runner.os == 'Linux' && '1' || '' }}
           WGPU_BACKEND: ${{ runner.os == 'Linux' && 'vulkan' || '' }}
+          SCCACHE_GHA_ENABLED: 'on'
+          SCCACHE_GHA_RW_MODE: ${{ github.ref == 'refs/heads/master' && 'READ_WRITE' || 'READ_ONLY' }}
+          RUSTC_WRAPPER: sccache
         run: cargo nextest run --locked --profile ci --no-run --timings
+
+      - name: sccache's hits
+        # What came from the cache and what could not, in the log.
+        if: success() || failure()
+        run: sccache --show-stats
 
       - name: The build's timings
         if: success() || failure()
@@ -223,6 +244,9 @@ jobs:
           GREYCARD_REQUIRE_ORT: '1'
           GREYCARD_REQUIRE_GPU: ${{ runner.os == 'Linux' && '1' || '' }}
           WGPU_BACKEND: ${{ runner.os == 'Linux' && 'vulkan' || '' }}
+          SCCACHE_GHA_ENABLED: 'on'
+          SCCACHE_GHA_RW_MODE: ${{ github.ref == 'refs/heads/master' && 'READ_WRITE' || 'READ_ONLY' }}
+          RUSTC_WRAPPER: sccache
         run: cargo nextest run --locked --profile ci
 
       - name: cargo test --doc
