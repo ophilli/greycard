@@ -1,0 +1,24 @@
+[package]
+name = "greycard-slint-base"
+version.workspace = true
+description = "The Slint UI's shared types and globals, and the build step that compiles and splits it"
+license = "GPL-3.0-or-later"
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+repository.workspace = true
+links = "greycard_slint_base"
+
+[lints]
+workspace = true
+
+[lib]
+test = false
+doctest = false
+bench = false
+
+[dependencies]
+slint.workspace = true
+
+[build-dependencies]
+slint-build = "1.19"

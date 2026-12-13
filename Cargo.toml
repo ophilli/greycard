@@ -8,6 +8,12 @@ members = [
     "crates/greycard-bench",
     "crates/greycard-ui",
     "crates/greycard-slint",
+    "crates/greycard-slint-base",
+    "crates/greycard-slint-kit",
+    "crates/greycard-slint-part1",
+    "crates/greycard-slint-part2",
+    "crates/greycard-slint-part3",
+    "crates/greycard-slint-part4",
     # A test of the translation mechanism, with a catalog of its own.
     "crates/greycard-i18n-probe",
     "crates/greycard-render",
@@ -154,6 +160,18 @@ opt-level = 3
 # take 1.3 to 2 GB off rustc's peak and keep backtraces' line numbers.
 # A debugger shows no local variables inside the generated code.
 [profile.dev.package.greycard-slint]
+debug = "line-tables-only"
+[profile.dev.package.greycard-slint-base]
+debug = "line-tables-only"
+[profile.dev.package.greycard-slint-kit]
+debug = "line-tables-only"
+[profile.dev.package.greycard-slint-part1]
+debug = "line-tables-only"
+[profile.dev.package.greycard-slint-part2]
+debug = "line-tables-only"
+[profile.dev.package.greycard-slint-part3]
+debug = "line-tables-only"
+[profile.dev.package.greycard-slint-part4]
 debug = "line-tables-only"
 
 # scripts/ort-dylib.sh runs its helper in the dev profile; unoptimized,

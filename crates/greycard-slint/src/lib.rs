@@ -6,7 +6,7 @@
 //! editor's code does not compile it again, and it is compiled only
 //! when a `.slint` file changes.
 
-slint::include_modules!();
+include!(concat!(env!("OUT_DIR"), "/split-app.rs"));
 
 /// `app.slint`'s text, for the editor's tests that read the key
 /// handler out of it.

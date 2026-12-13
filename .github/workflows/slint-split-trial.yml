@@ -1,0 +1,128 @@
+# A measurement for jessolmstead/greycard#359, on a fork only: the
+# generated UI in one crate against the same UI split into seven, both
+# built in one job so they share a machine. Not for merging.
+name: slint split trial
+
+on:
+  push:
+    branches: [slint-split-trial]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+# As in ci.yml's test job, with sccache on the job's own disk.
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_PROFILE_DEV_OPT_LEVEL: 1
+  SCCACHE_IDLE_TIMEOUT: '0'
+  SCCACHE_CACHE_SIZE: 8G
+
+jobs:
+  time:
+    name: time (${{ matrix.os }})
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15, windows-2025]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 2
+
+      - name: The runner's machine
+        run: |
+          case "$RUNNER_OS" in
+            Linux) cpu=$(lscpu | sed -n 's/^Model name: *//p' | head -1) ;;
+            macOS) cpu=$(sysctl -n machdep.cpu.brand_string) ;;
+            Windows) cpu=$(powershell -NoProfile -Command \
+              "(Get-CimInstance Win32_Processor | Select-Object -First 1).Name" | tr -d '\r') ;;
+          esac
+          echo "::notice title=Runner machine::$cpu, $(nproc 2>/dev/null || sysctl -n hw.ncpu) threads"
+
+      - name: Room to build
+        if: runner.os == 'Linux'
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+            /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+
+      - name: Native libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            liblcms2-dev libfontconfig1-dev libwayland-dev libxkbcommon-dev pkg-config
+
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        with:
+          toolchain: stable
+
+      - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
+        with:
+          tool: cargo-nextest@0.9.152
+
+      - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+        with:
+          version: v0.21.0
+
+      - name: The dependencies, untimed
+        run: |
+          mkdir -p "$RUNNER_TEMP/out"
+          cat > "$RUNNER_TEMP/build.sh" <<'SH'
+          # build.sh <name>: the workspace's crates from clean, timed.
+          set -euo pipefail
+          cargo clean --workspace
+          export SCCACHE_DIR="$RUNNER_TEMP/sccache" RUSTC_WRAPPER=sccache
+          sccache --zero-stats > /dev/null
+          start=$(date +%s)
+          cargo nextest run --locked --profile ci --no-run --timings
+          took=$(( $(date +%s) - start ))
+          cp target/cargo-timings/cargo-timing.html "$RUNNER_TEMP/out/$1.html"
+          sccache --show-stats
+          echo "$1 $took" | tee -a "$RUNNER_TEMP/out/seconds.txt"
+          echo "::notice title=$1::$took s"
+          SH
+          cp .github/workflows/slint-split-trial.yml "$RUNNER_TEMP/"
+          git checkout -q HEAD^
+          cargo nextest run --locked --profile ci --no-run
+
+      - name: One crate, nothing cached
+        run: bash "$RUNNER_TEMP/build.sh" one-cold
+
+      - name: One crate, after an edit to the settings sheet
+        run: |
+          perl -0pi -e 's/spacing: 2px/spacing: 3px/' crates/greycard-slint/ui/panel/settings-sheet.slint
+          git diff --stat
+          bash "$RUNNER_TEMP/build.sh" one-edited
+          git checkout -q -- crates
+
+      - name: Split, nothing cached
+        run: |
+          git checkout -q "$GITHUB_SHA"
+          rm -rf "$RUNNER_TEMP/sccache"
+          sccache --stop-server || true
+          bash "$RUNNER_TEMP/build.sh" split-cold
+
+      - name: Split, after an edit to the settings sheet
+        run: |
+          perl -0pi -e 's/spacing: 2px/spacing: 3px/' crates/greycard-slint/ui/panel/settings-sheet.slint
+          git diff --stat
+          bash "$RUNNER_TEMP/build.sh" split-edited
+
+      - if: success() || failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: split-timings-${{ matrix.os }}
+          path: ${{ runner.temp }}/out
+          if-no-files-found: ignore
+          retention-days: 30

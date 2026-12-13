@@ -33,6 +33,9 @@ bench = false
 # it through greycard-ui; a build of the editor, its tests, or the
 # workspace all resolve the same one.
 slint.workspace = true
-
-[build-dependencies]
-slint-build = "1.19"
+greycard-slint-base = { path = "../greycard-slint-base" }
+greycard-slint-kit = { path = "../greycard-slint-kit" }
+greycard-slint-part1 = { path = "../greycard-slint-part1" }
+greycard-slint-part2 = { path = "../greycard-slint-part2" }
+greycard-slint-part3 = { path = "../greycard-slint-part3" }
+greycard-slint-part4 = { path = "../greycard-slint-part4" }
