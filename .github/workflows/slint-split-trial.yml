@@ -1,6 +1,8 @@
 # A measurement for jessolmstead/greycard#359, on a fork only: the
 # generated UI in one crate against the same UI split into seven, both
 # built in one job so they share a machine. Not for merging.
+# This run is the Mac alone, twice, with the split built first: the first
+# run built it second, on a machine that seemed to speed up as it went.
 name: slint split trial
 
 on:
@@ -22,15 +24,18 @@ env:
   CARGO_PROFILE_DEV_OPT_LEVEL: 1
   SCCACHE_IDLE_TIMEOUT: '0'
   SCCACHE_CACHE_SIZE: 8G
+  ONE: 01bb1b16
+  SPLIT: 89416bf5
 
 jobs:
   time:
-    name: time (${{ matrix.os }})
+    name: time (${{ matrix.os }}, run ${{ matrix.run }})
     timeout-minutes: 300
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-15, windows-2025]
+        os: [macos-15]
+        run: [1, 2]
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -38,7 +43,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          fetch-depth: 2
+          fetch-depth: 0
 
       - name: The runner's machine
         run: |
@@ -84,33 +89,24 @@ jobs:
           cargo clean --workspace
           export SCCACHE_DIR="$RUNNER_TEMP/sccache" RUSTC_WRAPPER=sccache
           sccache --zero-stats > /dev/null
+          swap() { vm_stat | grep -E 'Swap|compressions|Pageouts' | tr -s ' ' | tr '\n' ' '; sysctl -n hw.memsize vm.swapusage | tr '\n' ' '; echo; }
+          echo "$1 before: $(swap)" | tee -a "$RUNNER_TEMP/out/memory.txt"
           start=$(date +%s)
           cargo nextest run --locked --profile ci --no-run --timings
           took=$(( $(date +%s) - start ))
+          echo "$1 after: $(swap)" | tee -a "$RUNNER_TEMP/out/memory.txt"
           cp target/cargo-timings/cargo-timing.html "$RUNNER_TEMP/out/$1.html"
           sccache --show-stats
           echo "$1 $took" | tee -a "$RUNNER_TEMP/out/seconds.txt"
           echo "::notice title=$1::$took s"
           SH
           cp .github/workflows/slint-split-trial.yml "$RUNNER_TEMP/"
-          git checkout -q HEAD^
+          git checkout -q "$ONE"
           cargo nextest run --locked --profile ci --no-run
-
-      - name: One crate, nothing cached
-        run: bash "$RUNNER_TEMP/build.sh" one-cold
-
-      - name: One crate, after an edit to the settings sheet
-        run: |
-          perl -0pi -e 's/spacing: 2px/spacing: 3px/' crates/greycard-slint/ui/panel/settings-sheet.slint
-          git diff --stat
-          bash "$RUNNER_TEMP/build.sh" one-edited
-          git checkout -q -- crates
 
       - name: Split, nothing cached
         run: |
-          git checkout -q "$GITHUB_SHA"
-          rm -rf "$RUNNER_TEMP/sccache"
-          sccache --stop-server || true
+          git checkout -q "$SPLIT"
           bash "$RUNNER_TEMP/build.sh" split-cold
 
       - name: Split, after an edit to the settings sheet
@@ -118,11 +114,25 @@ jobs:
           perl -0pi -e 's/spacing: 2px/spacing: 3px/' crates/greycard-slint/ui/panel/settings-sheet.slint
           git diff --stat
           bash "$RUNNER_TEMP/build.sh" split-edited
+          git checkout -q -- crates
+
+      - name: One crate, nothing cached
+        run: |
+          git checkout -q "$ONE"
+          rm -rf "$RUNNER_TEMP/sccache"
+          sccache --stop-server || true
+          bash "$RUNNER_TEMP/build.sh" one-cold
+
+      - name: One crate, after an edit to the settings sheet
+        run: |
+          perl -0pi -e 's/spacing: 2px/spacing: 3px/' crates/greycard-slint/ui/panel/settings-sheet.slint
+          git diff --stat
+          bash "$RUNNER_TEMP/build.sh" one-edited
 
       - if: success() || failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: split-timings-${{ matrix.os }}
+          name: split-first-${{ matrix.os }}-${{ matrix.run }}
           path: ${{ runner.temp }}/out
           if-no-files-found: ignore
           retention-days: 30
