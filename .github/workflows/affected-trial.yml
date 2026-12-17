@@ -1,0 +1,222 @@
+# A trial, on a fork: run only the tests a commit's diff reaches, with
+# tools/affected (determinator) choosing them, and time it against the
+# whole suite. Four historical master commits, each built and tested as
+# ci.yml's check job would against its parent:
+#
+#   docs  de1d41b3  docs/backlog.md alone             -> none()
+#   match 1e8574aa  greycard-match and -engine        -> cli, engine, match, ui
+#   core  c2034855  one file in greycard-core         -> 16 of 19 packages
+#   slint a66dad2d  two .slint files and a ui test    -> slint, ui
+#
+# and a baseline leg on the slint commit: the whole workspace built,
+# then the slint selection run without -p (what -E alone saves), then
+# the whole suite. The env, toolchain, nextest profile and sccache are
+# ci.yml's; the caches are cold on a fork's first run, so a re-run is
+# the warm comparison.
+name: affected trial
+
+on:
+  push:
+    branches: [affected-trial]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_PROFILE_DEV_OPT_LEVEL: 1
+
+jobs:
+  trial:
+    name: ${{ matrix.name }} (${{ matrix.os }})
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04]
+        name: [docs, match, core, slint, baseline]
+        include:
+          - name: docs
+            commit: de1d41b3
+          - name: match
+            commit: 1e8574aa
+          - name: core
+            commit: c2034855
+          - name: slint
+            commit: a66dad2d
+          - name: baseline
+            commit: a66dad2d
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # The trial's own branch, for the helper; the commit under test
+      # is checked out beside it, with its parent.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          path: trial
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: affected-trial
+          fetch-depth: 0
+          path: repo
+
+      - name: The commit under test
+        working-directory: repo
+        run: |
+          git checkout --quiet --detach ${{ matrix.commit }}
+          git log -1 --format='%h %s'
+          git show --stat --format= HEAD
+
+      - name: The runner's machine
+        run: |
+          cpu=$(lscpu | sed -n 's/^Model name: *//p' | head -1)
+          echo "::notice title=Runner machine::$cpu, $(nproc) threads"
+
+      - name: Room to build
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+            /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          df -h / | tail -1
+
+      - name: Native libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            liblcms2-dev libfontconfig1-dev libwayland-dev libxkbcommon-dev \
+            pkg-config mesa-vulkan-drivers
+
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+
+      # One cache for the trial's legs, saved by the baseline leg alone
+      # (it builds every dependency), so a re-run starts warm.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: |
+            repo
+            trial/tools/affected
+          shared-key: affected-trial
+          save-if: ${{ matrix.name == 'baseline' }}
+
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
+        with:
+          tool: cargo-nextest@0.9.152
+
+      - name: sccache
+        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+        with:
+          version: v0.21.0
+
+      - name: Choose the tests
+        id: pick
+        run: |
+          start=$SECONDS
+          cargo build --release --manifest-path trial/tools/affected/Cargo.toml
+          built=$((SECONDS - start))
+          bin=$PWD/trial/tools/affected/target/release/greycard-affected
+          a=(--repo repo --worktree "$RUNNER_TEMP/affected-wt" --format)
+          start=$SECONDS
+          filterset=$("$bin" "${a[@]}" filterset HEAD~1 HEAD)
+          args=$("$bin" "${a[@]}" args HEAD~1 HEAD)
+          "$bin" "${a[@]}" json HEAD~1 HEAD
+          picked=$((SECONDS - start))
+          if [ "${{ matrix.name }}" = baseline ]; then args=--workspace; fi
+          echo "filterset=$filterset" >> "$GITHUB_OUTPUT"
+          echo "args=$args" >> "$GITHUB_OUTPUT"
+          {
+            echo "### ${{ matrix.name }}: ${{ matrix.commit }}"
+            echo
+            echo "- helper build ${built}s, choice ${picked}s"
+            echo "- filterset: \`$filterset\`"
+            echo "- build: \`${args:-(nothing)}\`"
+            echo
+            echo "| step | seconds |"
+            echo "|---|---|"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: ONNX Runtime library
+        if: steps.pick.outputs.filterset != 'none()'
+        working-directory: repo
+        run: |
+          start=$SECONDS
+          scripts/ort-dylib.sh debug
+          echo "| ONNX Runtime library | $((SECONDS - start)) |" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Build the tests
+        if: steps.pick.outputs.filterset != 'none()'
+        working-directory: repo
+        env:
+          GREYCARD_REQUIRE_ORT: '1'
+          GREYCARD_REQUIRE_GPU: '1'
+          WGPU_BACKEND: vulkan
+          SCCACHE_GHA_ENABLED: 'on'
+          SCCACHE_GHA_RW_MODE: ${{ matrix.name == 'baseline' && 'READ_WRITE' || 'READ_ONLY' }}
+          SCCACHE_IDLE_TIMEOUT: '0'
+          RUSTC_WRAPPER: sccache
+          ARGS: ${{ steps.pick.outputs.args }}
+          FILTERSET: ${{ steps.pick.outputs.filterset }}
+        run: |
+          start=$SECONDS
+          # shellcheck disable=SC2086
+          cargo nextest run --locked --profile ci $ARGS -E "$FILTERSET" --no-run --timings
+          echo "| build ($ARGS) | $((SECONDS - start)) |" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: sccache's hits
+        if: success() || failure()
+        run: sccache --show-stats || true
+
+      - name: The build's timings
+        if: success() || failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: cargo-timings-${{ matrix.name }}
+          path: repo/target/cargo-timings/cargo-timing.html
+          if-no-files-found: ignore
+          retention-days: 30
+
+      - name: cargo nextest, the selection
+        if: steps.pick.outputs.filterset != 'none()'
+        working-directory: repo
+        env:
+          GREYCARD_REQUIRE_ORT: '1'
+          GREYCARD_REQUIRE_GPU: '1'
+          WGPU_BACKEND: vulkan
+          SCCACHE_GHA_ENABLED: 'on'
+          SCCACHE_GHA_RW_MODE: ${{ matrix.name == 'baseline' && 'READ_WRITE' || 'READ_ONLY' }}
+          SCCACHE_IDLE_TIMEOUT: '0'
+          RUSTC_WRAPPER: sccache
+          ARGS: ${{ steps.pick.outputs.args }}
+          FILTERSET: ${{ steps.pick.outputs.filterset }}
+        run: |
+          start=$SECONDS
+          status=0
+          # shellcheck disable=SC2086
+          cargo nextest run --locked --profile ci $ARGS -E "$FILTERSET" || status=$?
+          echo "| run, selection (exit $status) | $((SECONDS - start)) |" >> "$GITHUB_STEP_SUMMARY"
+          exit $status
+
+      - name: cargo nextest, the whole suite
+        if: matrix.name == 'baseline' && (success() || failure())
+        working-directory: repo
+        env:
+          GREYCARD_REQUIRE_ORT: '1'
+          GREYCARD_REQUIRE_GPU: '1'
+          WGPU_BACKEND: vulkan
+          SCCACHE_GHA_ENABLED: 'on'
+          SCCACHE_GHA_RW_MODE: READ_WRITE
+          SCCACHE_IDLE_TIMEOUT: '0'
+          RUSTC_WRAPPER: sccache
+        run: |
+          start=$SECONDS
+          status=0
+          cargo nextest run --locked --profile ci || status=$?
+          echo "| run, whole suite (exit $status) | $((SECONDS - start)) |" >> "$GITHUB_STEP_SUMMARY"
+          exit $status
