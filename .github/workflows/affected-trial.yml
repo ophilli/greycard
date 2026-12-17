@@ -5,7 +5,7 @@
 #
 #   docs  de1d41b3  docs/backlog.md alone             -> none()
 #   match 1e8574aa  greycard-match and -engine        -> cli, engine, match, ui
-#   core  c2034855  one file in greycard-core         -> 16 of 19 packages
+#   core  7f8a4a24  greycard-core and -engine merge   -> 16 of 19 packages
 #   slint a66dad2d  two .slint files and a ui test    -> slint, ui
 #
 # and a baseline leg on the slint commit: the whole workspace built,
@@ -44,7 +44,7 @@ jobs:
           - name: match
             commit: 1e8574aa
           - name: core
-            commit: c2034855
+            commit: 7f8a4a24
           - name: slint
             commit: a66dad2d
           - name: baseline
