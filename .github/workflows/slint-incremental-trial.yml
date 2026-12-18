@@ -100,13 +100,23 @@ jobs:
           fi
           export SCCACHE_DIR="$RUNNER_TEMP/sccache" RUSTC_WRAPPER=sccache
           sccache --zero-stats > /dev/null
+          echo "Cargo's environment:"; env | grep -E '^CARGO_|^RUSTC|^RUSTFLAGS|^SCCACHE_ALLOW' | sort
+          echo ".cargo/config.toml:"; cat .cargo/config.toml 2>/dev/null || echo "(none)"
+          log="$RUNNER_TEMP/out/$1.log"
           start=$(date +%s)
-          cargo nextest run --locked --profile ci --no-run --timings
+          cargo nextest run --locked --profile ci --no-run --timings --cargo-verbose > "$log" 2>&1 \
+            || { tail -60 "$log"; exit 1; }
           took=$(( $(date +%s) - start ))
           cp target/cargo-timings/cargo-timing.html "$RUNNER_TEMP/out/$1.html"
           sccache --show-stats
+          echo "greycard-slint's rustc:"
+          grep -E 'crate-name greycard_slint ' "$log" | grep -oE -- '-C [a-z-]+(=[^ ]*)?|--crate-type [a-z]+' | sort -u \
+            || echo "(not compiled)"
           if grep -q 'incremental = true' .cargo/config.toml 2>/dev/null; then
-            size=$(du -sh target/debug/incremental/greycard_slint-* | cut -f1)
+            if ! size=$(du -sh target/debug/incremental/greycard_slint-* 2>/dev/null | cut -f1); then
+              echo "::error::no incremental state for greycard-slint; its rustc line and Cargo's environment are above"
+              exit 1
+            fi
             echo "$1 incremental state $size" | tee -a "$RUNNER_TEMP/out/seconds.txt"
           fi
           echo "$1 $took" | tee -a "$RUNNER_TEMP/out/seconds.txt"
@@ -119,6 +129,21 @@ jobs:
           git diff --stat
           SH
           cargo nextest run --locked --profile ci --no-run
+
+      # Master with greycard-slint incremental comes first, so a run that
+      # gets no incremental state fails after one build, not four. It
+      # also writes the sccache entries every later case reads, so the
+      # "today, master" case below is no longer a cold one (the three
+      # earlier runs measured that).
+
+      - name: Incremental, master
+        run: |
+          mkdir -p .cargo
+          # Both profiles, since nextest builds with the test profile.
+          printf '[profile.dev.package.greycard-slint]\nincremental = true\n[profile.test.package.greycard-slint]\nincremental = true\n' > .cargo/config.toml
+          bash "$RUNNER_TEMP/build.sh" incremental-master
+          cp -R target/debug/incremental "$RUNNER_TEMP/incremental-from-master"
+          rm .cargo/config.toml
 
       # Today: sccache only.
 
@@ -134,15 +159,13 @@ jobs:
       - name: Today, pull request without it
         run: bash "$RUNNER_TEMP/build.sh" today-unchanged
 
-      # Proposed: greycard-slint incremental, everything else on the
-      # sccache entries the cases above wrote.
+      # Proposed: master's incremental state through the Actions cache.
 
-      - name: Incremental, master
+      - name: Put master's incremental state back to save it
         run: |
-          mkdir -p .cargo
-          # Both profiles, since nextest builds with the test profile.
+          rm -rf target/debug/incremental
+          mv "$RUNNER_TEMP/incremental-from-master" target/debug/incremental
           printf '[profile.dev.package.greycard-slint]\nincremental = true\n[profile.test.package.greycard-slint]\nincremental = true\n' > .cargo/config.toml
-          bash "$RUNNER_TEMP/build.sh" incremental-master
 
       - name: Save the incremental state
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
