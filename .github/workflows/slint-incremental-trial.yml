@@ -136,7 +136,10 @@ jobs:
       - name: Incremental, master
         run: |
           mkdir -p .cargo
-          printf '[profile.dev.package.greycard-slint]\nincremental = true\n' > .cargo/config.toml
+          # Both profiles: nextest builds with the test profile, and with
+          # CARGO_PROFILE_DEV_INCREMENTAL set the dev table's override
+          # alone does not reach it (the first run got sccache hits).
+          printf '[profile.dev.package.greycard-slint]\nincremental = true\n[profile.test.package.greycard-slint]\nincremental = true\n' > .cargo/config.toml
           bash "$RUNNER_TEMP/build.sh" incremental-master
 
       - name: Save the incremental state
