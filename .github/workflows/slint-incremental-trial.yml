@@ -92,8 +92,11 @@ jobs:
           set -euo pipefail
           # dtolnay/rust-toolchain writes CARGO_INCREMENTAL=0 to GITHUB_ENV
           # when it isn't set, which beat the per-package setting in the
-          # first two runs. Unset, the profiles decide.
-          unset CARGO_INCREMENTAL
+          # first two runs. And with CI set, as on every runner, Cargo 1.100
+          # defaults build.incremental to false, which beats every profile
+          # (rust-lang/cargo#17220): the next two. Both unset, the profiles
+          # decide. Only tests read CI, and nothing here runs them.
+          unset CARGO_INCREMENTAL CI
           if [ "${2:-}" != keep ]; then
             cargo clean --workspace
             rm -rf target/debug/incremental/greycard_slint-*
