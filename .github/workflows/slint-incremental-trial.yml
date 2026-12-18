@@ -90,6 +90,10 @@ jobs:
           # build.sh <name> [keep]: the workspace's crates built and timed,
           # from clean unless "keep" (the incremental state was restored).
           set -euo pipefail
+          # dtolnay/rust-toolchain writes CARGO_INCREMENTAL=0 to GITHUB_ENV
+          # when it isn't set, which beat the per-package setting in the
+          # first two runs. Unset, the profiles decide.
+          unset CARGO_INCREMENTAL
           if [ "${2:-}" != keep ]; then
             cargo clean --workspace
             rm -rf target/debug/incremental/greycard_slint-*
@@ -136,9 +140,7 @@ jobs:
       - name: Incremental, master
         run: |
           mkdir -p .cargo
-          # Both profiles: nextest builds with the test profile, and with
-          # CARGO_PROFILE_DEV_INCREMENTAL set the dev table's override
-          # alone does not reach it (the first run got sccache hits).
+          # Both profiles, since nextest builds with the test profile.
           printf '[profile.dev.package.greycard-slint]\nincremental = true\n[profile.test.package.greycard-slint]\nincremental = true\n' > .cargo/config.toml
           bash "$RUNNER_TEMP/build.sh" incremental-master
 
