@@ -55,7 +55,7 @@ jobs:
 
       - name: Probe
         run: |
-          set -uo pipefail
+          set +e -u
           echo "CARGO_INCREMENTAL from the toolchain action: ${CARGO_INCREMENTAL-unset}"
           unset CARGO_INCREMENTAL
           env | grep -E '^CARGO_|^RUSTC|^RUSTFLAGS|^SCCACHE' | sort
@@ -75,7 +75,8 @@ jobs:
                 | grep -oE -- '-C (incremental|opt-level|debuginfo)[^ ]*|--crate-type [a-z]+' \
                 | sed 's#=/.*/incremental#=…/incremental#' | tr '\n' ' ')"
             done
-            grep -iE 'profile.*(greycard.slint|incremental)' out.log | cut -c1-400 | head -20
+            grep -iE 'profile.*(greycard.slint|incremental)' out.log | cut -c1-400 | head -20 || true
+            grep -c "^\s*\(TRACE\|DEBUG\)" out.log || true
             ls -d target/debug/incremental/greycard_* 2>/dev/null || echo "no incremental dirs"
             rm -rf target/debug/incremental/greycard_*
           done
