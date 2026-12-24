@@ -24,3 +24,4 @@ selection that failed included, still gets a Mac.
 This spares a Mac, not a job: the stand-in still counts toward the
 account's twenty at once, which is what the comment guard waits behind
 (#953).
+Throwaway line.
