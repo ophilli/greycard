@@ -26,15 +26,6 @@ on:
   # them but the layering test, which reads docs/architecture.md, and
   # greycard-edit's census, which reads two guide pages
   # (tools/affected/rules.toml keeps the list).
-  push:
-    branches: ['**']
-    paths:
-      - '**'
-      - '!docs/**'
-      - 'docs/architecture.md'
-      - 'docs/guide/preset-format.md'
-      - 'docs/guide/presets-and-history.md'
-      - '!README.md'
   pull_request:
   workflow_call:
   # Weekly, so an advisory filed against a lock file that has not
@@ -148,7 +139,11 @@ jobs:
         # ubuntu-latest moved to 26.04 on 2026-11-07 and its Mesa 26.0.8
         # lavapipe died with SIGSEGV in greycard-gpu's lens tests.
         os: [ubuntu-24.04, macos-15, windows-2025]
-    runs-on: ${{ matrix.os }}
+    # With no tests to run the Mac has only fmt left, which any runner
+    # can do, and it can wait ten minutes for that: Linux stands in for
+    # it. Under the Mac's name, since that check is required on master
+    # and one that never reports would hold the pull request for good.
+    runs-on: ${{ matrix.os == 'macos-15' && needs.select.outputs.filterset == 'none()' && 'ubuntu-24.04' || matrix.os }}
     # Git Bash is on every Windows runner under this name and gives the
     # three OSes the one shell, the same call release.yml makes; the
     # Linux and Mac runners already default to bash so this changes
@@ -178,8 +173,9 @@ jobs:
       - name: Room to build
         # The hosted image ships .NET, Android and Haskell toolchains
         # this build never uses, some fourteen gigabytes of the disk
-        # the test build ran out of.
-        if: runner.os == 'Linux'
+        # the test build ran out of. By the matrix, here and below, not
+        # runner.os: Linux standing in for the Mac needs none of it.
+        if: matrix.os == 'ubuntu-24.04'
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
             /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
@@ -194,7 +190,7 @@ jobs:
         # green without running. A Mac needs nothing beyond Xcode's
         # tools, and neither does Windows, where lcms2 builds from its
         # own source with no pkg-config to find one.
-        if: runner.os == 'Linux'
+        if: matrix.os == 'ubuntu-24.04'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
@@ -231,7 +227,7 @@ jobs:
         # Not on the Mac: its code is linted from Linux, in a job of
         # its own, so the Mac leg holds one of an account's five macOS
         # runners for less of the hour.
-        if: runner.os != 'macOS'
+        if: matrix.os != 'macos-15'
         run: cargo clippy --locked --all-targets -- -D warnings
 
       - name: ONNX Runtime library
