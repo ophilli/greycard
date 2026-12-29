@@ -1,0 +1,126 @@
+# Temporary, on a fork's branch only: is the Mac leg's build held up by
+# its processor or its memory? (jessolmstead/greycard issue 359.) The
+# CI's own build and tests, with CPU, memory and swap sampled throughout.
+name: Mac CPU or RAM
+
+on:
+  push:
+    branches: [mac-cpu-or-ram]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mac-cpu-or-ram
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  # As in ci.yml.
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_PROFILE_DEV_OPT_LEVEL: 1
+  GREYCARD_REQUIRE_ORT: '1'
+
+jobs:
+  measure:
+    runs-on: macos-15
+    timeout-minutes: 350
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: The runner's machine
+        run: |
+          sysctl -n machdep.cpu.brand_string hw.ncpu hw.memsize
+          df -h /
+
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+
+      - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
+        with:
+          tool: cargo-nextest@0.9.152
+
+      - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+        with:
+          version: v0.21.0
+
+      - name: sccache on this disk
+        # Not the Actions cache: the first build below fills it, and the
+        # second finds in it what a pull request finds in master's.
+        run: |
+          {
+            echo "SCCACHE_GHA_ENABLED=off"
+            echo "SCCACHE_DIR=$RUNNER_TEMP/sccache"
+            echo "SCCACHE_IDLE_TIMEOUT=0"
+            echo "RUSTC_WRAPPER=sccache"
+          } >> "$GITHUB_ENV"
+
+      - name: ONNX Runtime library
+        run: scripts/ort-dylib.sh debug
+
+      - name: Start sampling
+        run: |
+          nohup python3 tools/macprobe/sample.py "$RUNNER_TEMP/samples.csv" \
+            "$RUNNER_TEMP/phase" > "$RUNNER_TEMP/sampler.log" 2>&1 &
+
+      - name: Build from nothing
+        run: |
+          echo "1 from nothing" > "$RUNNER_TEMP/phase"
+          cargo nextest run --locked --profile ci --no-run --timings
+          mkdir -p timings
+          cp target/cargo-timings/cargo-timing.html timings/1-from-nothing.html
+          sccache --show-stats; sccache --zero-stats > /dev/null
+
+      - name: Build as a pull request that changes the UI
+        # A fresh checkout makes every file of ours look new, and the
+        # added line makes greycard-slint miss the cache.
+        run: |
+          echo "2 UI pull request" > "$RUNNER_TEMP/phase"
+          git ls-files -z crates vendor | xargs -0 touch
+          echo "// measured" >> crates/greycard-slint/src/lib.rs
+          cargo nextest run --locked --profile ci --no-run --timings
+          cp target/cargo-timings/cargo-timing.html timings/2-ui-pull-request.html
+          sccache --show-stats
+
+      - name: Build greycard-slint with nothing beside it
+        run: |
+          echo "3 greycard-slint alone" > "$RUNNER_TEMP/phase"
+          echo "// measured again" >> crates/greycard-slint/src/lib.rs
+          cargo build --locked -p greycard-slint --timings
+          cp target/cargo-timings/cargo-timing.html timings/3-slint-alone.html
+
+      - name: Build what the tests still need
+        run: |
+          echo "4 the rest" > "$RUNNER_TEMP/phase"
+          cargo nextest run --locked --profile ci --no-run
+
+      - name: Tests
+        # A failing test does not matter here; the time does.
+        continue-on-error: true
+        run: |
+          echo "5 tests" > "$RUNNER_TEMP/phase"
+          cargo nextest run --locked --profile ci
+
+      - name: Report
+        if: always()
+        run: |
+          : > "$RUNNER_TEMP/phase"
+          df -h /
+          cat "$RUNNER_TEMP/sampler.log"
+          python3 tools/macprobe/report.py "$RUNNER_TEMP/samples.csv" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: mac-cpu-or-ram
+          path: |
+            ${{ runner.temp }}/samples.csv
+            timings/
+          retention-days: 30
